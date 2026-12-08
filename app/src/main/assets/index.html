@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#4d356d"><title>BookShelf Scanner</title>
+<style>
+:root{--purple:#4d356d;--lav:#f1ebf8;--ink:#292431}*{box-sizing:border-box}
+body{margin:0;background:#faf8fc;color:var(--ink);font:16px system-ui,-apple-system,sans-serif}
+header{background:var(--purple);color:white;padding:22px 18px 18px}h1{margin:0;font-size:24px}header p{margin:5px 0 0;opacity:.88}
+main{padding:15px;max-width:760px;margin:auto}.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+button,.btn{border:0;border-radius:12px;padding:11px 14px;background:var(--purple);color:white;font-weight:650;font-size:14px}
+button.secondary{background:var(--lav);color:var(--purple)}button.danger{background:#a33b48}
+.panel{background:white;border:1px solid #e7e0ec;border-radius:16px;padding:15px;margin:12px 0;box-shadow:0 2px 8px #3322440a}
+input,select,textarea{width:100%;padding:12px;border:1px solid #d8d0df;border-radius:10px;font:inherit;margin:5px 0 10px;background:white}
+label{font-size:13px;font-weight:700;color:#62576c} .row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1}
+#video{width:100%;border-radius:12px;background:#211c27;max-height:310px;object-fit:cover}
+.book{display:flex;gap:12px;align-items:flex-start}.cover{width:72px;height:100px;object-fit:cover;border-radius:7px;background:#eee}
+.book h3{margin:0 0 4px;font-size:17px}.muted{color:#776d80;font-size:13px}
+.hidden{display:none!important}.pill{display:inline-block;background:var(--lav);color:var(--purple);padding:3px 8px;border-radius:20px;font-size:12px}
+#notice{font-size:13px;color:#5f526c;min-height:18px}.empty{text-align:center;padding:25px;color:#766b80}
+</style></head><body>
+<header><h1>📚 BookShelf Scanner</h1><p>Your personal book library</p></header>
+<main>
+<div class="tabs"><button onclick="show('library')">My Library</button><button class="secondary" onclick="show('add')">Add a Book</button></div>
+<section id="library">
+<div class="panel"><label>SEARCH YOUR LIBRARY</label><input id="search" placeholder="Title, author, ISBN..." oninput="render()">
+<div class="row"><select id="sort" onchange="render()"><option value="title">Sort: Title</option><option value="author">Sort: Author</option><option value="recent">Sort: Recently added</option></select><span id="count" class="pill">0 books</span></div></div>
+<div id="books"></div>
+</section>
+<section id="add" class="hidden">
+<div class="panel"><h2>Scan a barcode</h2><video id="video" playsinline class="hidden"></video>
+<div class="row"><button onclick="startScan()">Open Camera Scanner</button><button class="secondary" onclick="stopScan()">Stop Camera</button></div>
+<p class="muted">Point your camera at the ISBN barcode on the back of a book. If scanning isn't supported, enter the ISBN below.</p>
+<label>ISBN-10 OR ISBN-13</label><div class="row"><input id="isbn" placeholder="Enter ISBN"><button onclick="lookupISBN()">Look up</button></div><div id="notice"></div></div>
+<div class="panel"><h2>Identify from photos</h2><label>BOOK COVER PHOTO</label><input id="coverPhoto" type="file" accept="image/*" capture="environment">
+<label>PAGE / COPYRIGHT PAGE PHOTO</label><input id="pagePhoto" type="file" accept="image/*" capture="environment">
+<p class="muted">Photos are saved with the book record. A copyright page often contains the ISBN. Automatic visual matching of arbitrary photos needs an external recognition service; you can still attach photos and enter the ISBN/title.</p></div>
+<div class="panel"><h2>Book details</h2>
+<label>TITLE</label><input id="title" placeholder="Book title">
+<label>AUTHOR</label><input id="author" placeholder="Author">
+<div class="row"><div><label>PUBLISHER</label><input id="publisher" placeholder="Publisher"></div><div><label>YEAR</label><input id="year" placeholder="Year"></div></div>
+<label>ISBN</label><input id="editIsbn" placeholder="ISBN">
+<label>GENRE / CATEGORY</label><input id="genre" placeholder="Fiction, history, reference...">
+<label>NOTES</label><textarea id="notes" rows="2" placeholder="Condition, location, reading notes..."></textarea>
+<div class="row"><button onclick="saveBook()">Save to My Library</button><button class="secondary" onclick="clearForm()">Clear</button></div></div>
+</section>
+</main>
+<script>
+let books=JSON.parse(localStorage.getItem('bookshelf_records')||'[]'), coverData='',pageData='',stream=null,scanTimer=null;
+function persist(){localStorage.setItem('bookshelf_records',JSON.stringify(books));render()}
+function show(which){document.getElementById('library').classList.toggle('hidden',which!=='library');document.getElementById('add').classList.toggle('hidden',which!=='add');if(which==='library')stopScan()}
+function msg(t){document.getElementById('notice').textContent=t}
+function clearForm(){['title','author','publisher','year','editIsbn','genre','notes','isbn'].forEach(x=>document.getElementById(x).value='');coverData='';pageData='';document.getElementById('coverPhoto').value='';document.getElementById('pagePhoto').value='';msg('')}
+function fileToData(file,cb){if(!file)return;let r=new FileReader();r.onload=()=>cb(r.result);r.readAsDataURL(file)}
+document.getElementById('coverPhoto').addEventListener('change',e=>fileToData(e.target.files[0],v=>coverData=v));
+document.getElementById('pagePhoto').addEventListener('change',e=>fileToData(e.target.files[0],v=>pageData=v));
+async function lookupISBN(){let v=(document.getElementById('isbn').value||document.getElementById('editIsbn').value).replace(/[-\s]/g,'');if(!v){msg('Enter an ISBN first.');return}
+msg('Looking up book…');try{
+ let r=await fetch('https://www.googleapis.com/books/v1/volumes?q=isbn:'+encodeURIComponent(v));let d=await r.json();
+ if(d.items?.length){let b=d.items[0].volumeInfo;setDetails({title:b.title,author:(b.authors||[]).join(', '),publisher:b.publisher,year:(b.publishedDate||'').slice(0,4),isbn:v,genre:(b.categories||[]).join(', '),cover:b.imageLinks?.thumbnail?.replace('http:','https:')});msg('Book details found. Check them and save.');return}
+ let o=await fetch('https://openlibrary.org/api/books?bibkeys=ISBN:'+encodeURIComponent(v)+'&format=json&jscmd=data');let od=await o.json(),ob=od['ISBN:'+v];if(ob){setDetails({title:ob.title,author:(ob.authors||[]).map(a=>a.name).join(', '),publisher:(ob.publishers||[]).map(p=>p.name).join(', '),year:ob.publish_date||'',isbn:v,cover:ob.cover?.medium});msg('Book details found. Check them and save.')}else msg('No match found. Enter the details manually and save.');
+}catch(e){msg('Lookup unavailable. Check your internet connection or enter details manually.')}}
+function setDetails(b){for(let [k,id] of Object.entries({title:'title',author:'author',publisher:'publisher',year:'year',isbn:'editIsbn',genre:'genre'}))if(b[k])document.getElementById(id).value=b[k];if(b.cover)coverData=b.cover}
+async function startScan(){if(!('BarcodeDetector'in window)){msg('Barcode scanning is not supported here. Enter the ISBN manually.');return}
+try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});let v=document.getElementById('video');v.srcObject=stream;v.classList.remove('hidden');await v.play();let detector=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e']});msg('Camera active. Hold the barcode in view.');scanTimer=setInterval(async()=>{try{let codes=await detector.detect(v);if(codes.length){document.getElementById('isbn').value=codes[0].rawValue;stopScan();lookupISBN()}}catch(e){}},500)}catch(e){msg('Camera permission was denied or the camera is unavailable.')}}
+function stopScan(){if(scanTimer)clearInterval(scanTimer);scanTimer=null;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;let v=document.getElementById('video');v.pause();v.srcObject=null;v.classList.add('hidden')}
+function saveBook(){let t=document.getElementById('title').value.trim();if(!t){msg('Please enter a title before saving.');return}
+let isbn=document.getElementById('editIsbn').value.trim(),existing=isbn&&books.find(b=>b.isbn===isbn);
+if(existing){existing.copies=(existing.copies||1)+1;existing.notes=[existing.notes,document.getElementById('notes').value].filter(Boolean).join('\n');if(coverData)existing.photo=coverData;if(pageData)existing.pagePhoto=pageData;persist();msg('Duplicate ISBN found. Copy count increased.');clearForm();show('library');return}
+books.push({id:Date.now(),title:t,author:document.getElementById('author').value,publisher:document.getElementById('publisher').value,year:document.getElementById('year').value,isbn,genre:document.getElementById('genre').value,notes:document.getElementById('notes').value,photo:coverData,pagePhoto:pageData,copies:1,added:Date.now()});persist();clearForm();show('library')}
+function render(){let q=(document.getElementById('search')?.value||'').toLowerCase(),sort=document.getElementById('sort')?.value||'title';let list=books.filter(b=>[b.title,b.author,b.isbn,b.genre].join(' ').toLowerCase().includes(q));list.sort((a,b)=>sort==='recent'?b.added-a.added:String(a[sort]||'').localeCompare(String(b[sort]||'')));document.getElementById('count').textContent=books.reduce((n,b)=>n+(b.copies||1),0)+' copies · '+books.length+' titles';
+document.getElementById('books').innerHTML=list.length?list.map(b=>`<div class="panel book"><img class="cover" src="${(b.photo||'').startsWith('data:')?b.photo:(b.photo||'')}" onerror="this.style.display='none'" alt=""><div style="flex:1"><h3>${esc(b.title)}</h3><div>${esc(b.author||'Author unknown')}</div><div class="muted">${esc([b.year,b.publisher].filter(Boolean).join(' · '))}</div><div class="muted">ISBN: ${esc(b.isbn||'—')} · Copies: ${b.copies||1}</div><span class="pill">${esc(b.genre||'Uncategorized')}</span><div class="row" style="margin-top:9px"><button class="secondary" onclick="editBook(${b.id})">Edit</button><button class="danger" onclick="removeBook(${b.id})">Delete</button></div></div></div>`).join(''):'<div class="panel empty">Your library is empty. Add your first book to get started.</div>'}
+function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function editBook(id){let b=books.find(x=>x.id===id);if(!b)return;show('add');setDetails(b);for(let [k,id2] of [['publisher','publisher'],['year','year'],['genre','genre'],['notes','notes']])document.getElementById(id2).value=b[k]||'';coverData=b.photo||'';pageData=b.pagePhoto||'';books=books.filter(x=>x.id!==id);persist()}
+function removeBook(id){if(confirm('Delete this book from your library?')){books=books.filter(x=>x.id!==id);persist()}}
+render();
+</script></body></html>
